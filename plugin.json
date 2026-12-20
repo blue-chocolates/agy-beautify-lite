@@ -1,0 +1,7 @@
+{
+  "name": "agy-beautify",
+  "displayName": "AGY Beautify",
+  "version": "0.0.0",
+  "description": "Antigravity 轻量界面美化插件（基于 hongyanmo/agy-beautify 的精简版本）",
+  "logo": "sidecars/beautify_hub/logo.svg"
+}

@@ -1,0 +1,813 @@
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, extname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { resolveUiLanguage } from './ui_i18n.mjs';
+
+export { resolveUiLanguage };
+
+export const ONBOARDING_VERSION = 1;
+
+export const MODULES_CATALOG = [
+  {
+    id: 'appearance',
+    settingKey: 'appearanceEnabled',
+    name: '外观与主题美化',
+    shortName: '外观美化',
+    icon: '🎨',
+    category: '视觉美化',
+    desc: '深浅色切换、纯净实体/磨砂材质、壁纸与字体排版、阅读护眼底板',
+    defaultEnabled: true,
+    conflictRisk: 'high',
+  },
+  {
+    id: 'revealFile',
+    settingKey: 'revealEnabled',
+    name: '文件右键定位 (打开文件夹 / 终端)',
+    shortName: '右键定位',
+    icon: '📂',
+    category: '文档文件',
+    desc: '右键对话中生成的文件链接、Artifact 或代码路径，直接打开所在文件夹、复制路径或在终端打开',
+    defaultEnabled: true,
+    conflictRisk: 'high',
+  },
+];
+
+export const MODULE_PROFILES = [
+  {
+    id: 'minimal',
+    name: '🎨 极简精简版',
+    desc: '仅保留外观美化与文件右键定位，其余模块与 SQLite 遥测已永久禁用',
+    patch: {
+      appearanceEnabled: true,
+      revealEnabled: true,
+    },
+  },
+];
+
+export const DEFAULT_SETTINGS = {
+  onboardingCompleted: false,
+  onboardingVersion: 0,
+  lastSeenOfficialVersion: '',
+  uiLanguage: 'auto', // 'auto' | 'zh-CN' | 'en'
+  // Right-click reveal file in folder
+  revealEnabled: true,
+  revealDetectCodePaths: true,
+  revealUseNativeMenu: true,
+  revealShowOpenFile: true,
+  revealShowCopyActions: true,
+  revealShowTerminal: true,
+  // Appearance, Liquid Glass & Wallpaper Engine
+  appearanceEnabled: true,
+  themeMode: 'dark', // 'auto' | 'light' | 'dark'
+  themeSkin: 'default', // 'default' | 'cyberpunk' | 'organic-biophilic'
+  themeFont: 'auto', // 'auto' | 'native' | 'cyberpunk' | 'organic-biophilic' | 'wenkai' | 'editorial' | 'mono' | 'custom'
+  customFontFamily: '',
+  glassStyle: 'liquid', // 'liquid' | 'frosted' | 'solid'
+  glassStrength: 0.78, // 0.2 .. 1.0
+  readingSurface: true,
+  activePreset: 'liquid-dark',
+  wallpaperId: 'deep-ocean-glass',
+  wallpaperOpacity: 0.95,
+  wallpaperBlur: 0,
+  wallpaperScrim: 0.36,
+  wallpaperGlass: true,
+  wallpaperFit: 'cover', // 'cover' | 'contain'
+  wallpaperPosition: 'center', // 'center' | 'top' | 'bottom'
+  wallpaperBrightness: 0.96,
+  wallpaperSaturation: 1.12,
+};
+
+export const FONT_PRESETS = [
+  {
+    id: 'auto',
+    name: '跟随主题',
+    icon: '✨',
+    desc: '自动匹配当前氛围预设专属字体（赛博→Orbitron/黄油 · 森屿→Garamond/文楷）',
+  },
+  {
+    id: 'native',
+    name: '原生默认',
+    icon: '🔤',
+    desc: '保留 Antigravity 原生 Google Sans Flex + Google Sans Code',
+  },
+  {
+    id: 'cyberpunk',
+    name: '赛博机甲',
+    icon: '⚡',
+    desc: 'Orbitron / 站酷黄油标题 + Chakra Petch / 思源黑体正文 + Share Tech Mono 代码',
+  },
+  {
+    id: 'organic-biophilic',
+    name: '森屿人文',
+    icon: '🌿',
+    desc: 'Cormorant Garamond + 思源宋体标题 + Nunito / 霞鹜文楷正文',
+  },
+  {
+    id: 'wenkai',
+    name: '霞鹜文楷',
+    icon: '✒️',
+    desc: 'Nunito + LXGW WenKai GB Screen 温润清朗屏幕楷体',
+  },
+  {
+    id: 'editorial',
+    name: '书卷衬线',
+    icon: '📖',
+    desc: 'Cormorant Garamond + 思源宋体 (Noto Serif SC) 纸感排版',
+  },
+  {
+    id: 'mono',
+    name: '极客等宽',
+    icon: '💻',
+    desc: 'JetBrains Mono + 等宽代码终端排版风格',
+  },
+  {
+    id: 'custom',
+    name: '自定义字体',
+    icon: '✍️',
+    desc: '手动指定本机已安装的任意中英文字体名称',
+  },
+];
+
+export const VALID_THEME_FONTS = FONT_PRESETS.map(f => f.id);
+
+export function sanitizeCustomFontFamily(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/[\r\n\t;{}<>\\/*`]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120);
+}
+
+export function resolveEffectiveFontKey(settings) {
+  const tf = settings?.themeFont || 'auto';
+  if (tf !== 'auto') return VALID_THEME_FONTS.includes(tf) ? tf : 'native';
+  const skin = settings?.themeSkin || 'default';
+  if (skin === 'cyberpunk') return 'cyberpunk';
+  if (skin === 'organic-biophilic') return 'organic-biophilic';
+  return 'native';
+}
+
+export const PRESETS = [
+  {
+    id: 'liquid-dark',
+    name: '深海液态 · 暗夜',
+    desc: '深海流光 + 暗夜液态玻璃，沉静高级',
+    icon: '🌌',
+    patch: {
+      themeMode: 'dark',
+      themeSkin: 'default',
+      glassStyle: 'liquid',
+      glassStrength: 0.84,
+      readingSurface: true,
+      wallpaperId: 'deep-ocean-glass',
+      wallpaperOpacity: 0.95,
+      wallpaperBlur: 0,
+      wallpaperScrim: 0.36,
+      wallpaperGlass: true,
+      wallpaperPosition: 'center',
+      wallpaperBrightness: 0.96,
+      wallpaperSaturation: 1.12,
+    },
+  },
+  {
+    id: 'liquid-light',
+    name: '液态琉璃 · 浅色',
+    desc: '苹果风浅色液态棱镜，明亮通透',
+    icon: '💧',
+    patch: {
+      themeMode: 'light',
+      themeSkin: 'default',
+      glassStyle: 'liquid',
+      glassStrength: 0.84,
+      readingSurface: true,
+      wallpaperId: 'liquid-prism-light',
+      wallpaperOpacity: 0.96,
+      wallpaperBlur: 0,
+      wallpaperScrim: 0.22,
+      wallpaperGlass: true,
+      wallpaperPosition: 'center',
+      wallpaperBrightness: 1.02,
+      wallpaperSaturation: 1.12,
+    },
+  },
+  {
+    id: 'gemini-starlight',
+    name: 'Gemini 星云 · 深空',
+    desc: '蓝紫星云极光，与星尘滑条浑然一体',
+    icon: '✦',
+    patch: {
+      themeMode: 'dark',
+      themeSkin: 'default',
+      glassStyle: 'liquid',
+      glassStrength: 0.82,
+      readingSurface: true,
+      wallpaperId: 'gemini-aurora',
+      wallpaperOpacity: 0.96,
+      wallpaperBlur: 0,
+      wallpaperScrim: 0.38,
+      wallpaperGlass: true,
+      wallpaperPosition: 'center',
+      wallpaperBrightness: 0.98,
+      wallpaperSaturation: 1.12,
+    },
+  },
+  {
+    id: 'cyberpunk-night',
+    name: '赛博霓虹 · 夜城',
+    desc: '霓虹品红与电光青描边、微扫描线与极客终端质感',
+    icon: '⚡',
+    patch: {
+      themeMode: 'dark',
+      themeSkin: 'cyberpunk',
+      glassStyle: 'liquid',
+      glassStrength: 0.76,
+      readingSurface: true,
+      wallpaperId: 'cyberpunk-neon-city',
+      wallpaperOpacity: 0.96,
+      wallpaperBlur: 0,
+      wallpaperScrim: 0.34,
+      wallpaperGlass: true,
+      wallpaperPosition: 'center',
+      wallpaperBrightness: 0.96,
+      wallpaperSaturation: 1.16,
+    },
+  },
+  {
+    id: 'organic-biophilic',
+    name: '森屿自然 · 浅色',
+    desc: '暖米亚麻、鼠尾草绿与柔润大圆角，宁静护眼呼吸感',
+    icon: '🌿',
+    patch: {
+      themeMode: 'light',
+      themeSkin: 'organic-biophilic',
+      glassStyle: 'frosted',
+      glassStrength: 0.72,
+      readingSurface: true,
+      wallpaperId: 'organic-biophilic-grove',
+      wallpaperOpacity: 0.98,
+      wallpaperBlur: 0,
+      wallpaperScrim: 0.14,
+      wallpaperGlass: true,
+      wallpaperPosition: 'center',
+      wallpaperBrightness: 1.0,
+      wallpaperSaturation: 1.04,
+    },
+  },
+  {
+    id: 'clean-native',
+    name: '纯净原生',
+    desc: '关闭壁纸与玻璃，保留监控台/模型/汉化',
+    icon: '📄',
+    patch: {
+      themeMode: 'auto',
+      themeSkin: 'default',
+      glassStyle: 'solid',
+      wallpaperId: 'none',
+      wallpaperGlass: false,
+      readingSurface: false,
+    },
+  },
+];
+
+const MAX_HISTORY = 25;
+
+export function getConfigDir() {
+  return join(homedir(), '.gemini', 'config', 'agy-beautify');
+}
+
+export function getSettingsFilePath() {
+  return join(getConfigDir(), 'settings.json');
+}
+
+export function getCustomWallpapersDir() {
+  return join(getConfigDir(), 'wallpapers');
+}
+
+const MIME_BY_EXT = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+};
+
+const SVG_LIQUID_PRISM_LIGHT = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080">
+  <defs>
+    <linearGradient id="base" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#EBF3FF"/>
+      <stop offset="48%" stop-color="#F4EEFF"/>
+      <stop offset="100%" stop-color="#E4F7FB"/>
+    </linearGradient>
+    <radialGradient id="b1" cx="18%" cy="22%" r="48%">
+      <stop offset="0%" stop-color="#60A5FA" stop-opacity="0.62"/>
+      <stop offset="60%" stop-color="#818CF8" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#EBF3FF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="b2" cx="82%" cy="28%" r="46%">
+      <stop offset="0%" stop-color="#C084FC" stop-opacity="0.52"/>
+      <stop offset="55%" stop-color="#F472B6" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#F4EEFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="b3" cx="54%" cy="82%" r="52%">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.52"/>
+      <stop offset="58%" stop-color="#38BDF8" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#E4F7FB" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ribbon" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.68"/>
+      <stop offset="50%" stop-color="#BAE6FD" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#DDD6FE" stop-opacity="0.48"/>
+    </linearGradient>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#base)"/>
+  <rect width="1920" height="1080" fill="url(#b1)"/>
+  <rect width="1920" height="1080" fill="url(#b2)"/>
+  <rect width="1920" height="1080" fill="url(#b3)"/>
+  <path d="M-120,760 C280,520 560,920 1020,620 C1420,360 1660,520 2040,260 L2040,560 C1660,820 1400,640 990,890 C540,1160 260,780 -120,980 Z" fill="url(#ribbon)"/>
+  <circle cx="1440" cy="760" r="240" fill="#FFFFFF" fill-opacity="0.22"/>
+  <circle cx="420" cy="280" r="190" fill="#FFFFFF" fill-opacity="0.26"/>
+</svg>`;
+
+const SVG_SAKURA_MIST_LIGHT = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFF5F7"/>
+      <stop offset="50%" stop-color="#FEF3E8"/>
+      <stop offset="100%" stop-color="#EEF6FF"/>
+    </linearGradient>
+    <radialGradient id="s1" cx="24%" cy="32%" r="52%">
+      <stop offset="0%" stop-color="#FDA4AF" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#FFF5F7" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="s2" cx="76%" cy="24%" r="48%">
+      <stop offset="0%" stop-color="#FDBA74" stop-opacity="0.44"/>
+      <stop offset="100%" stop-color="#FEF3E8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="s3" cx="68%" cy="80%" r="54%">
+      <stop offset="0%" stop-color="#93C5FD" stop-opacity="0.48"/>
+      <stop offset="100%" stop-color="#EEF6FF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#sky)"/>
+  <rect width="1920" height="1080" fill="url(#s1)"/>
+  <rect width="1920" height="1080" fill="url(#s2)"/>
+  <rect width="1920" height="1080" fill="url(#s3)"/>
+  <ellipse cx="960" cy="640" rx="760" ry="180" fill="#FFFFFF" fill-opacity="0.34"/>
+</svg>`;
+
+const SVG_DEEP_OCEAN_GLASS = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080">
+  <defs>
+    <linearGradient id="sea" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#030712"/>
+      <stop offset="48%" stop-color="#0A192F"/>
+      <stop offset="100%" stop-color="#0C142B"/>
+    </linearGradient>
+    <radialGradient id="w1" cx="22%" cy="28%" r="52%">
+      <stop offset="0%" stop-color="#0EA5E9" stop-opacity="0.52"/>
+      <stop offset="55%" stop-color="#2563EB" stop-opacity="0.2"/>
+      <stop offset="100%" stop-color="#030712" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="w2" cx="78%" cy="68%" r="54%">
+      <stop offset="0%" stop-color="#14B8A6" stop-opacity="0.44"/>
+      <stop offset="55%" stop-color="#6366F1" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#030712" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="wave" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.16"/>
+      <stop offset="50%" stop-color="#A78BFA" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#2DD4BF" stop-opacity="0.18"/>
+    </linearGradient>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#sea)"/>
+  <rect width="1920" height="1080" fill="url(#w1)"/>
+  <rect width="1920" height="1080" fill="url(#w2)"/>
+  <path d="M-80,680 Q460,440 960,640 T2000,560 L2000,820 Q1460,960 960,790 T-80,860 Z" fill="url(#wave)"/>
+  <path d="M-80,340 Q520,160 1060,360 T2000,260 L2000,420 Q1480,540 1020,450 T-80,460 Z" fill="#FFFFFF" fill-opacity="0.04"/>
+</svg>`;
+
+const SVG_GEMINI_AURORA = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#060B1E"/>
+      <stop offset="45%" stop-color="#0F173A"/>
+      <stop offset="100%" stop-color="#1E103C"/>
+    </linearGradient>
+    <radialGradient id="g1" cx="25%" cy="30%" r="55%">
+      <stop offset="0%" stop-color="#3B82F6" stop-opacity="0.58"/>
+      <stop offset="55%" stop-color="#6366F1" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#060B1E" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="g2" cx="78%" cy="68%" r="52%">
+      <stop offset="0%" stop-color="#A855F7" stop-opacity="0.54"/>
+      <stop offset="50%" stop-color="#06B6D4" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#060B1E" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="g3" cx="62%" cy="22%" r="36%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#060B1E" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#sky)"/>
+  <rect width="1920" height="1080" fill="url(#g1)"/>
+  <rect width="1920" height="1080" fill="url(#g2)"/>
+  <rect width="1920" height="1080" fill="url(#g3)"/>
+  <g fill="#E0F2FE" opacity="0.72">
+    <circle cx="240" cy="180" r="2.2"/><circle cx="480" cy="120" r="1.5"/><circle cx="710" cy="290" r="2"/>
+    <circle cx="960" cy="140" r="2.5"/><circle cx="1220" cy="210" r="1.8"/><circle cx="1490" cy="150" r="2.3"/>
+    <circle cx="1690" cy="340" r="1.7"/><circle cx="320" cy="640" r="1.6"/><circle cx="620" cy="820" r="2.1"/>
+    <circle cx="1090" cy="760" r="1.7"/><circle cx="1420" cy="880" r="2.4"/><circle cx="1760" cy="710" r="1.9"/>
+  </g>
+  <path d="M960 440C972 505 1015 548 1080 560C1015 572 972 615 960 680C948 615 905 572 840 560C905 548 948 505 960 440Z" fill="#BAE6FD" opacity="0.24"/>
+</svg>`;
+
+const SVG_MIDNIGHT_GRID = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#090D16"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <pattern id="grid" width="64" height="64" patternUnits="userSpaceOnUse">
+      <path d="M 64 0 L 0 0 0 64" fill="none" stroke="#38BDF8" stroke-opacity="0.12" stroke-width="1"/>
+    </pattern>
+    <radialGradient id="glow" cx="50%" cy="40%" r="60%">
+      <stop offset="0%" stop-color="#2563EB" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#090D16" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#bg)"/>
+  <rect width="1920" height="1080" fill="url(#grid)"/>
+  <rect width="1920" height="1080" fill="url(#glow)"/>
+</svg>`;
+
+const SVG_CYBERPUNK_NEON_CITY = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080">
+  <defs>
+    <linearGradient id="cpSky" x1="0" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#04040A"/>
+      <stop offset="48%" stop-color="#0D061D"/>
+      <stop offset="82%" stop-color="#081224"/>
+      <stop offset="100%" stop-color="#05060C"/>
+    </linearGradient>
+    <radialGradient id="cpMag" cx="22%" cy="24%" r="52%">
+      <stop offset="0%" stop-color="#E879F9" stop-opacity="0.34"/>
+      <stop offset="46%" stop-color="#C026D3" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="#04040A" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="cpCyan" cx="80%" cy="34%" r="50%">
+      <stop offset="0%" stop-color="#00F5FF" stop-opacity="0.30"/>
+      <stop offset="50%" stop-color="#0891B2" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#04040A" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="cpGold" cx="52%" cy="74%" r="42%">
+      <stop offset="0%" stop-color="#FACC15" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#04040A" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="cpHorizon" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FF00FF" stop-opacity="0.08"/>
+      <stop offset="35%" stop-color="#D946EF" stop-opacity="0.48"/>
+      <stop offset="68%" stop-color="#00F5FF" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#FACC15" stop-opacity="0.18"/>
+    </linearGradient>
+    <pattern id="cpGrid" width="80" height="44" patternUnits="userSpaceOnUse">
+      <path d="M 80 0 L 0 0 0 44" fill="none" stroke="#00F5FF" stroke-opacity="0.13" stroke-width="1"/>
+    </pattern>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#cpSky)"/>
+  <rect width="1920" height="1080" fill="url(#cpMag)"/>
+  <rect width="1920" height="1080" fill="url(#cpCyan)"/>
+  <rect width="1920" height="1080" fill="url(#cpGold)"/>
+  <!-- Cyber Horizon Perspective Floor -->
+  <rect x="0" y="710" width="1920" height="370" fill="url(#cpGrid)" opacity="0.85"/>
+  <g stroke="#D946EF" stroke-opacity="0.18" stroke-width="1.2">
+    <line x1="960" y1="710" x2="80" y2="1080"/>
+    <line x1="960" y1="710" x2="420" y2="1080"/>
+    <line x1="960" y1="710" x2="720" y2="1080"/>
+    <line x1="960" y1="710" x2="1200" y2="1080"/>
+    <line x1="960" y1="710" x2="1500" y2="1080"/>
+    <line x1="960" y1="710" x2="1840" y2="1080"/>
+  </g>
+  <!-- Distant Geometric Night City Skyline -->
+  <g fill="#070914" opacity="0.88">
+    <rect x="60" y="540" width="110" height="175"/>
+    <rect x="195" y="470" width="90" height="245"/>
+    <rect x="310" y="575" width="130" height="140"/>
+    <rect x="470" y="420" width="105" height="295"/>
+    <rect x="615" y="515" width="85" height="200"/>
+    <rect x="1220" y="490" width="110" height="225"/>
+    <rect x="1360" y="395" width="118" height="320"/>
+    <rect x="1505" y="520" width="92" height="195"/>
+    <rect x="1635" y="455" width="115" height="260"/>
+    <rect x="1775" y="555" width="95" height="160"/>
+  </g>
+  <!-- Subtle Neon Rim Accents on Towers -->
+  <g opacity="0.58">
+    <rect x="195" y="470" width="90" height="3" fill="#00F5FF"/>
+    <rect x="470" y="420" width="105" height="3" fill="#E879F9"/>
+    <rect x="520" y="445" width="24" height="4" fill="#FACC15"/>
+    <rect x="1360" y="395" width="118" height="3" fill="#00F5FF"/>
+    <rect x="1395" y="425" width="46" height="4" fill="#E879F9"/>
+    <rect x="1635" y="455" width="115" height="3" fill="#FACC15"/>
+    <rect x="220" y="510" width="18" height="3" fill="#22C55E"/>
+    <rect x="1245" y="530" width="30" height="3" fill="#00F5FF"/>
+  </g>
+  <rect x="0" y="709" width="1920" height="2.5" fill="url(#cpHorizon)"/>
+</svg>`;
+
+const SVG_ORGANIC_BIOPHILIC_GROVE = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080">
+  <defs>
+    <linearGradient id="bioBase" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F7F4EC"/>
+      <stop offset="52%" stop-color="#F5F1E8"/>
+      <stop offset="100%" stop-color="#ECE5D5"/>
+    </linearGradient>
+    <radialGradient id="bioLeaf" cx="18%" cy="22%" r="48%">
+      <stop offset="0%" stop-color="#D4E4C1" stop-opacity="0.72"/>
+      <stop offset="62%" stop-color="#8FBC8F" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#F5F1E8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="bioMoss" cx="84%" cy="24%" r="46%">
+      <stop offset="0%" stop-color="#8FBC8F" stop-opacity="0.34"/>
+      <stop offset="58%" stop-color="#D4E4C1" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#F5F1E8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="bioSand" cx="62%" cy="84%" r="54%">
+      <stop offset="0%" stop-color="#C8B89E" stop-opacity="0.42"/>
+      <stop offset="60%" stop-color="#E8E0D0" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#F5F1E8" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#bioBase)"/>
+  <rect width="1920" height="1080" fill="url(#bioLeaf)"/>
+  <rect width="1920" height="1080" fill="url(#bioMoss)"/>
+  <rect width="1920" height="1080" fill="url(#bioSand)"/>
+  <!-- Flowing Organic Hills -->
+  <path d="M-120,760 C280,580 580,820 1040,660 C1420,530 1680,620 2040,490 L2040,1140 L-120,1140 Z" fill="#E8E0D0" fill-opacity="0.58"/>
+  <path d="M-120,860 C340,720 720,930 1180,790 C1520,690 1760,760 2040,670 L2040,1140 L-120,1140 Z" fill="#D4E4C1" fill-opacity="0.46"/>
+  <!-- Soft Botanical Leaf & Pebble Accents -->
+  <path d="M1610,130 C1740,110 1835,195 1820,310 C1695,335 1600,255 1610,130 Z" fill="#8FBC8F" fill-opacity="0.20"/>
+  <path d="M1620,140 C1705,205 1760,255 1812,302" stroke="#5D6B4D" stroke-opacity="0.18" stroke-width="3" fill="none" stroke-linecap="round"/>
+  <path d="M110,720 C220,690 315,765 295,880 C180,905 95,830 110,720 Z" fill="#5D6B4D" fill-opacity="0.11"/>
+  <circle cx="380" cy="210" r="145" fill="#FFFFFF" fill-opacity="0.28"/>
+</svg>`;
+
+const BUILTIN_WALLPAPERS_DIR = dirname(fileURLToPath(import.meta.url));
+
+function toDataUri(buf, mime) {
+  return `data:${mime};base64,${buf.toString('base64')}`;
+}
+
+export function listWallpapers(customDir = getCustomWallpapersDir()) {
+  const cyberpunkJpgPath = join(BUILTIN_WALLPAPERS_DIR, 'cyberpunk-neon-city.jpg');
+  const cyberpunkEntry = existsSync(cyberpunkJpgPath)
+    ? {
+        id: 'cyberpunk-neon-city',
+        name: '赛博夜城 · 深色',
+        tone: 'dark',
+        builtin: true,
+        kind: 'file',
+        filePath: cyberpunkJpgPath,
+        mime: 'image/jpeg',
+      }
+    : {
+        id: 'cyberpunk-neon-city',
+        name: '赛博夜城 · 深色',
+        tone: 'dark',
+        builtin: true,
+        kind: 'svg',
+        dataUri: toDataUri(Buffer.from(SVG_CYBERPUNK_NEON_CITY, 'utf8'), 'image/svg+xml'),
+      };
+  const list = [
+    { id: 'none', name: '纯净无壁纸', tone: 'both', builtin: true, kind: 'none' },
+    {
+      id: 'deep-ocean-glass',
+      name: '深海流光 · 深色',
+      tone: 'dark',
+      builtin: true,
+      kind: 'svg',
+      dataUri: toDataUri(Buffer.from(SVG_DEEP_OCEAN_GLASS, 'utf8'), 'image/svg+xml'),
+    },
+    {
+      id: 'liquid-prism-light',
+      name: '液态棱镜 · 浅色',
+      tone: 'light',
+      builtin: true,
+      kind: 'svg',
+      dataUri: toDataUri(Buffer.from(SVG_LIQUID_PRISM_LIGHT, 'utf8'), 'image/svg+xml'),
+    },
+    {
+      id: 'sakura-mist-light',
+      name: '晨曦云霞 · 浅色',
+      tone: 'light',
+      builtin: true,
+      kind: 'svg',
+      dataUri: toDataUri(Buffer.from(SVG_SAKURA_MIST_LIGHT, 'utf8'), 'image/svg+xml'),
+    },
+    {
+      id: 'gemini-aurora',
+      name: 'Gemini 星云 · 深色',
+      tone: 'dark',
+      builtin: true,
+      kind: 'svg',
+      dataUri: toDataUri(Buffer.from(SVG_GEMINI_AURORA, 'utf8'), 'image/svg+xml'),
+    },
+    {
+      id: 'midnight-grid',
+      name: '午夜极客 · 深色',
+      tone: 'dark',
+      builtin: true,
+      kind: 'svg',
+      dataUri: toDataUri(Buffer.from(SVG_MIDNIGHT_GRID, 'utf8'), 'image/svg+xml'),
+    },
+    cyberpunkEntry,
+    {
+      id: 'organic-biophilic-grove',
+      name: '森屿暖林 · 浅色',
+      tone: 'light',
+      builtin: true,
+      kind: 'svg',
+      dataUri: toDataUri(Buffer.from(SVG_ORGANIC_BIOPHILIC_GROVE, 'utf8'), 'image/svg+xml'),
+    },
+  ];
+  if (existsSync(customDir)) {
+    for (const file of readdirSync(customDir).sort()) {
+      const ext = extname(file).toLowerCase();
+      const mime = MIME_BY_EXT[ext];
+      if (!mime) continue;
+      list.push({
+        id: `custom:${file}`,
+        name: file.replace(/\.[^.]+$/, ''),
+        tone: 'custom',
+        builtin: false,
+        kind: 'file',
+        filePath: join(customDir, file),
+        mime,
+      });
+    }
+  }
+  return list;
+}
+
+const _dataUriCache = new Map();
+
+export function resolveWallpaperDataUri(wallpaperId, customDir = getCustomWallpapersDir()) {
+  if (!wallpaperId || wallpaperId === 'none') return '';
+  const all = listWallpapers(customDir);
+  const found = all.find(w => w.id === wallpaperId);
+  if (!found) return '';
+  if (found.kind === 'svg') return found.dataUri;
+  if (found.kind === 'file' && found.filePath && existsSync(found.filePath)) {
+    const cached = _dataUriCache.get(found.filePath);
+    if (cached) return cached;
+    const uri = toDataUri(readFileSync(found.filePath), found.mime || 'image/jpeg');
+    _dataUriCache.set(found.filePath, uri);
+    return uri;
+  }
+  return '';
+}
+
+export function saveCustomWallpaper(filename, base64Data, customDir = getCustomWallpapersDir()) {
+  const safeBase = String(filename || 'wallpaper.jpg')
+    .replace(/[^a-zA-Z0-9\u4e00-\u9fa5._-]+/g, '_')
+    .slice(0, 64);
+  const ext = extname(safeBase).toLowerCase();
+  if (!MIME_BY_EXT[ext]) throw new Error('仅支持 jpg / png / webp / gif / svg 图片格式');
+  const raw = String(base64Data || '').replace(/^data:[^;]+;base64,/, '');
+  const buf = Buffer.from(raw, 'base64');
+  if (buf.length === 0 || buf.length > 18 * 1024 * 1024) {
+    throw new Error('壁纸图片无效或超过 18 MB 大小限制');
+  }
+  mkdirSync(customDir, { recursive: true });
+  const target = join(customDir, safeBase);
+  writeFileSync(target, buf);
+  _dataUriCache.delete(target);
+  return `custom:${safeBase}`;
+}
+
+export function importWallpaperFromLocalPath(localPath, customDir = getCustomWallpapersDir(), home = homedir()) {
+  let cleaned = String(localPath || '').trim().replace(/^["']|["']$/g, '');
+  if (/^file:\//i.test(cleaned)) {
+    let rest = cleaned.replace(/[?#].*$/, '').replace(/^file:\/\/(?:localhost)?/i, '').replace(/^file:/i, '');
+    try { rest = decodeURIComponent(rest); } catch {}
+    if (/^\/[A-Za-z]:/.test(rest)) rest = rest.slice(1);
+    cleaned = rest;
+  }
+  if (cleaned === '~' || cleaned.startsWith('~/') || cleaned.startsWith('~\\')) {
+    cleaned = join(home, cleaned.slice(2));
+  }
+  if (cleaned && !existsSync(cleaned) && /\\[\s()[\]']/.test(cleaned)) {
+    const unescaped = cleaned.replace(/\\([\s()[\]'])/g, '$1');
+    if (existsSync(unescaped)) cleaned = unescaped;
+  }
+  if (!cleaned || !existsSync(cleaned)) {
+    throw new Error('找不到该图片文件，请检查路径');
+  }
+  const ext = extname(cleaned).toLowerCase();
+  if (!MIME_BY_EXT[ext]) throw new Error('仅支持 jpg / png / webp / gif / svg 图片格式');
+  const buf = readFileSync(cleaned);
+  if (buf.length === 0 || buf.length > 18 * 1024 * 1024) {
+    throw new Error('壁纸图片无效或超过 18 MB 大小限制');
+  }
+  const safeBase = basename(cleaned).replace(/[^a-zA-Z0-9\u4e00-\u9fa5._-]+/g, '_').slice(0, 64);
+  mkdirSync(customDir, { recursive: true });
+  const target = join(customDir, safeBase);
+  writeFileSync(target, buf);
+  _dataUriCache.delete(target);
+  return `custom:${safeBase}`;
+}
+
+export function deleteCustomWallpaper(wallpaperId, customDir = getCustomWallpapersDir()) {
+  if (!wallpaperId?.startsWith('custom:')) return false;
+  const fname = wallpaperId.slice('custom:'.length);
+  if (!fname || fname.includes('/') || fname.includes('\\') || fname.includes('..')) return false;
+  const target = join(customDir, fname);
+  if (existsSync(target)) {
+    unlinkSync(target);
+    _dataUriCache.delete(target);
+    return true;
+  }
+  return false;
+}
+
+export function getPresetPatch(presetId) {
+  const found = PRESETS.find(p => p.id === presetId);
+  return found ? { ...found.patch, activePreset: found.id } : null;
+}
+
+function clamp(v, min, max, fallback) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+}
+
+function oneOf(val, allowed, fallback) {
+  return allowed.includes(val) ? val : fallback;
+}
+
+export function sanitizeSettings(raw) {
+  const obj = raw && typeof raw === 'object' ? raw : {};
+  const bool = (k, def) => (typeof obj[k] === 'boolean' ? obj[k] : def);
+  const legacyGlass = typeof obj.wallpaperGlass === 'boolean' ? obj.wallpaperGlass : DEFAULT_SETTINGS.wallpaperGlass;
+  const glassStyle = oneOf(
+    obj.glassStyle,
+    ['liquid', 'frosted', 'solid'],
+    legacyGlass ? DEFAULT_SETTINGS.glassStyle : 'solid',
+  );
+  let wpId = typeof obj.wallpaperId === 'string' ? obj.wallpaperId : DEFAULT_SETTINGS.wallpaperId;
+  if (wpId === 'gta6' || wpId === 'pixel-art-gameboy') wpId = DEFAULT_SETTINGS.wallpaperId;
+  let preset = typeof obj.activePreset === 'string' ? obj.activePreset : DEFAULT_SETTINGS.activePreset;
+  if (preset === 'gta-neon' || preset === 'pixel-art-retro' || preset === 'focus-minimal') preset = DEFAULT_SETTINGS.activePreset;
+
+  return {
+    onboardingCompleted: bool('onboardingCompleted', DEFAULT_SETTINGS.onboardingCompleted),
+    onboardingVersion: Math.max(0, Math.round(clamp(obj.onboardingVersion, 0, 999, DEFAULT_SETTINGS.onboardingVersion))),
+    lastSeenOfficialVersion: typeof obj.lastSeenOfficialVersion === 'string' ? obj.lastSeenOfficialVersion.trim().slice(0, 40) : '',
+    uiLanguage: oneOf(obj.uiLanguage, ['auto', 'zh-CN', 'en'], DEFAULT_SETTINGS.uiLanguage),
+    revealEnabled: bool('revealEnabled', DEFAULT_SETTINGS.revealEnabled),
+    revealDetectCodePaths: bool('revealDetectCodePaths', DEFAULT_SETTINGS.revealDetectCodePaths),
+    revealUseNativeMenu: bool('revealUseNativeMenu', DEFAULT_SETTINGS.revealUseNativeMenu),
+    revealShowOpenFile: bool('revealShowOpenFile', DEFAULT_SETTINGS.revealShowOpenFile),
+    revealShowCopyActions: bool('revealShowCopyActions', DEFAULT_SETTINGS.revealShowCopyActions),
+    revealShowTerminal: bool('revealShowTerminal', DEFAULT_SETTINGS.revealShowTerminal),
+    appearanceEnabled: bool('appearanceEnabled', DEFAULT_SETTINGS.appearanceEnabled),
+    themeMode: oneOf(obj.themeMode, ['auto', 'light', 'dark'], DEFAULT_SETTINGS.themeMode),
+    themeSkin: oneOf(obj.themeSkin, ['default', 'cyberpunk', 'organic-biophilic'], DEFAULT_SETTINGS.themeSkin),
+    themeFont: oneOf(obj.themeFont, VALID_THEME_FONTS, DEFAULT_SETTINGS.themeFont),
+    customFontFamily: sanitizeCustomFontFamily(obj.customFontFamily ?? DEFAULT_SETTINGS.customFontFamily),
+    glassStyle,
+    glassStrength: clamp(obj.glassStrength, 0.2, 1.0, DEFAULT_SETTINGS.glassStrength),
+    readingSurface: bool('readingSurface', DEFAULT_SETTINGS.readingSurface),
+    activePreset: preset,
+    wallpaperId: wpId,
+    wallpaperOpacity: clamp(obj.wallpaperOpacity, 0.1, 1.0, DEFAULT_SETTINGS.wallpaperOpacity),
+    wallpaperBlur: clamp(obj.wallpaperBlur, 0, 24, DEFAULT_SETTINGS.wallpaperBlur),
+    wallpaperScrim: clamp(obj.wallpaperScrim, 0, 0.92, DEFAULT_SETTINGS.wallpaperScrim),
+    wallpaperGlass: glassStyle !== 'solid',
+    wallpaperFit: oneOf(obj.wallpaperFit, ['cover', 'contain'], DEFAULT_SETTINGS.wallpaperFit),
+    wallpaperPosition: oneOf(obj.wallpaperPosition, ['center', 'top', 'bottom'], DEFAULT_SETTINGS.wallpaperPosition),
+    wallpaperBrightness: clamp(obj.wallpaperBrightness, 0.5, 1.35, DEFAULT_SETTINGS.wallpaperBrightness),
+    wallpaperSaturation: clamp(obj.wallpaperSaturation, 0.6, 1.6, DEFAULT_SETTINGS.wallpaperSaturation),
+  };
+}
+
+export function createSettingsStore(filePath = getSettingsFilePath()) {
+  let cached = null;
+  const existedAtStart = existsSync(filePath);
+  const read = () => {
+    if (cached) return cached;
+    try {
+      cached = sanitizeSettings(JSON.parse(readFileSync(filePath, 'utf8')));
+    } catch {
+      cached = sanitizeSettings(DEFAULT_SETTINGS);
+    }
+    return cached;
+  };
+  const write = next => {
+    cached = sanitizeSettings(next);
+    mkdirSync(dirname(filePath), { recursive: true });
+    writeFileSync(filePath, JSON.stringify(cached, null, 2) + '\n', 'utf8');
+    return cached;
+  };
+  const update = patch => write({ ...read(), ...(patch && typeof patch === 'object' ? patch : {}) });
+  return { read, update, filePath, existedAtStart };
+}
