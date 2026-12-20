@@ -718,7 +718,7 @@ function pageInstallBeautifyRuntime(owner, hash, bindingName, initialSettings) {
           --card-border: ${glassStyle === 'solid' ? 'rgba(148, 163, 184, 0.20)' : 'rgba(255, 255, 255, 0.13)'} !important;
           --card-edge: rgba(255, 255, 255, 0.12) !important;
           --border: ${glassStyle === 'solid' ? 'rgba(148, 163, 184, 0.18)' : 'rgba(255, 255, 255, 0.1)'} !important;
-          --shell: #090d17 !important;
+          --shell: ${hasWp ? 'transparent' : '#090d17'} !important;
           --shell-canvas: ${hasWp ? 'transparent' : '#090d17'} !important;
           --scrim: rgba(2, 6, 18, 0.56) !important;
           --glass: ${glassStyle === 'solid' ? '#161e31' : 'rgba(18, 24, 38, 0.82)'} !important;
@@ -908,6 +908,16 @@ function pageInstallBeautifyRuntime(owner, hash, bindingName, initialSettings) {
         .browser-hole-opaque > .flex-1.min-h-0.flex.flex-col {
           background: transparent !important;
           background-color: transparent !important;
+        }
+        /* Keep --shell-canvas transparent on shell containers so top-right aux toggle & window-controls-reserve blend seamlessly with wallpaper */
+        .agy-shell,
+        .dark .agy-shell,
+        body[data-agy-theme] .agy-shell,
+        .agy-inset-shell,
+        .dark .agy-inset-shell,
+        body[data-agy-theme] .agy-inset-shell {
+          --shell: transparent !important;
+          --shell-canvas: transparent !important;
         }
         /* Soften macOS/Windows inset sheet hairline frame so wallpaper flows seamlessly edge-to-edge */
         .agy-sheet[data-sheet-inset] [data-main-content-body]::after {

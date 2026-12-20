@@ -47,6 +47,7 @@
 | `body[data-agy-theme]` | 命中 `1`（`class="theme-standalone dark dark-theme theme-dark"`） | 宿主主题根标识，用于覆盖原生 `compiled_tailwind.css` | Section 1 / 2 / 4 |
 | `#root` | 命中 `1` | 设为 `position: relative; z-index: 1; background: transparent` 以透出壁纸层 `#agy-beautify-wallpaper-layer` | Section 2 |
 | `.agy-shell`、`.agy-inset-shell`、`.agy-sheet`、`.agy-sheet[data-sheet-inset]`、`[data-main-content-body]` | 均命中 `1` | 透底容器与内嵌边线柔化；任一改名会导致大块不透明底色盖住壁纸 | Section 2 |
+| `[data-testid="window-controls-reserve"]` 与右上角 `bg-[var(--shell-canvas)]` 容器 | 均命中 `1`（顶栏右侧共 2 处） | 宿主在 `.agy-shell` / `.agy-inset-shell` 上重绑定 `--shell-canvas: var(--shell)`；有壁纸时必须在深色模式及壳层容器上将 `--shell` 与 `--shell-canvas` 覆写为 `transparent`，否则右上角会出现不透明黑底块 | Section 1 / 2 |
 | `[data-testid="conversation-view"][data-cascade-id]` | 命中 `1` | 对话主区域透底及读取当前会话 ID | Section 2 / `readConversationId` |
 | `.absolute.bottom-0.z-10.pointer-events-none` | 命中 `1` | 清除输入框上方原生黑白渐变遮罩条 | Section 2 |
 | `.shrink-0.flex.bg-sidebar`、`[data-testid="title-menu-bar"]` | v2.40.0 独立桌面窗实测为 `0` | 历史/特定视图兼容选择器，为 `0` 属正常，不算异常 | Section 3 / `syncTitleBarOverlay` |
